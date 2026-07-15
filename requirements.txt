@@ -1,0 +1,3 @@
+-e /home/emmanuel-gendy/Documents/EnergySim
+optax
+matplotlib
