@@ -9,14 +9,12 @@ from common import DATA_DIR, discounted_returns
 def load_rewards(filename):
     path = DATA_DIR / filename
     if not path.exists():
-        # Fallback in case rl_rewards.npy was used instead of sac_eval_data.npz
         if filename == 'sac_eval_data.npz' and (DATA_DIR / 'rl_rewards.npy').exists():
             return np.load(DATA_DIR / 'rl_rewards.npy')
         print(f"Missing {path}. Run the corresponding script first.")
         return None
         
     data = np.load(path)
-    # Extract the 'rewards' array if it's an .npz dictionary archive
     return data['rewards'] if path.suffix == '.npz' else data
 
 

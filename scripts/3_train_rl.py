@@ -16,16 +16,13 @@ def preprocess_observation(obs):
     soc = obs[0:1] 
     price_forecast = obs[1:] 
     
-    current_price = price_forecast[0:1] # Extract as an array of shape (1,)
+    current_price = price_forecast[0:1]
     
-    # 1. Relative prices (shape of the future)
     relative_prices = price_forecast - current_price[0]
     relative_prices = relative_prices / 0.50 
     
-    # 2. Scaled absolute price (so the agent knows what it's paying right now!)
     scaled_current_price = current_price / 0.50
     
-    # 3. Recombine: SOC, absolute current price, relative future prices
     new_obs = jnp.concatenate([soc, scaled_current_price, relative_prices])
     return new_obs
 
@@ -203,10 +200,9 @@ def evaluate(actor, actor_params, env):
     obs, env_state = env.reset(jax.random.PRNGKey(999))
     obs = preprocess_observation(obs)
     rewards = []
-    soc_track = []      # <--- NEW: Track SOC
-    prices_track = []   # <--- NEW: Track Prices
+    soc_track = []     
+    prices_track = []  
     
-    # Get the dataset to pull real prices for the plot
     dataset = load_dataset()
     
     for t in range(env.max_steps):
@@ -216,13 +212,12 @@ def evaluate(actor, actor_params, env):
         obs = preprocess_observation(obs)
         
         rewards.append(float(reward))
-        soc_track.append(float(info["soc"]))               # Extract SOC from env info
-        prices_track.append(float(dataset[t].price))       # Extract price from dataset
+        soc_track.append(float(info["soc"]))              
+        prices_track.append(float(dataset[t].price))   
         
         if bool(done):
             break
             
-    # Save everything into a dictionary file so we can plot it later
     np.savez(DATA_DIR / "sac_eval_data.npz", 
              rewards=rewards, 
              soc=soc_track, 

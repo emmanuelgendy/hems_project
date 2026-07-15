@@ -41,7 +41,6 @@ def run_rbc():
 
     save_rewards("rbc_rewards.npy", rewards)
     
-    # Save the detailed npz file for the behavior plot
     from common import DATA_DIR
     np.savez(DATA_DIR / "rbc_eval_data.npz", rewards=rewards, soc=soc_track, prices=prices_track)
     
