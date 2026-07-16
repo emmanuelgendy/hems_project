@@ -218,7 +218,7 @@ def evaluate(actor, actor_params, env):
         if bool(done):
             break
             
-    np.savez(DATA_DIR / "sac_eval_data.npz", 
+    np.savez(DATA_DIR / "sac_eval_data_adjusted1.npz", 
              rewards=rewards, 
              soc=soc_track, 
              prices=prices_track)

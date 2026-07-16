@@ -52,12 +52,12 @@ def build_simulator(initial_battery_soc: float = 0.0) -> JAXSimulator:
     return JAXSimulator(
         dt_seconds=DT_SECONDS,
         t_config=create_2_room_house(),
-        r_config=RewardConfig(price_weight=1.0, comfort_weight=0.0),
+        r_config=RewardConfig(price_weight=10.0, comfort_weight=50.0),
         b_config=BatteryConfig(),
         hp_config=HeatPumpConfig(),
         ac_config=AirConditionerConfig(),
         ts_config=ThermalStorageConfig(),
-        pv_config=PVConfig(),
+        pv_config=PVConfig(model_type="passthrough"),
         initial_battery_soc=initial_battery_soc,
     )
 

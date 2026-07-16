@@ -27,7 +27,20 @@ def run_mpc(steps=DEFAULT_STEPS, horizon=MPC_HORIZON, out=None):
     sim_template = build_simulator(initial_battery_soc=0.0)
     initial_sim = sim_template.reset()
     
-    mpc = JAX_MPC_Solver(N_horizon=horizon, simulator_template=sim_template)
+    n_rooms = len(sim_template.thermal.config.room_air_indices)
+    hard_phys_min, hard_phys_max = objectives.build_battery_only_bounds(
+        N_horizon=horizon,
+        n_rooms=n_rooms,
+        b_conf=sim_template.battery.config,
+    )
+    
+    mpc = JAX_MPC_Solver(
+        N_horizon=horizon, 
+        simulator_template=sim_template,
+        phys_min=hard_phys_min,
+        phys_max=hard_phys_max
+    )
+    #mpc = JAX_MPC_Solver(N_horizon=horizon, simulator_template=sim_template)
 
     max_steps = min(steps, len(dataset) - horizon)
     step_indices = jnp.arange(max_steps)
@@ -92,7 +105,7 @@ def run_mpc(steps=DEFAULT_STEPS, horizon=MPC_HORIZON, out=None):
         out = "mpc_rewards.npy" if steps == DEFAULT_STEPS and horizon == MPC_HORIZON else "mpc_rewards_smoke.npy"
     save_rewards(out, rewards)
     
-    npz_out = DATA_DIR / out.replace('.npy', '_eval_data.npz')
+    npz_out = DATA_DIR / out.replace('.npy', '_eval_data_adjusted1.npz')
     np.savez(npz_out, rewards=rewards, soc=soc, prices=prices)
     print(f"Saved detailed SOC and Price behavior to {npz_out}")
 
