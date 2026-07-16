@@ -11,7 +11,6 @@ from energysim.core.shared.data_structs import SystemActions
 from energysim.rl.helpers import extract_obs
 import energysim.utils.objectives as obj
 
-# Create a clean state container for the JAX loop
 class EnvState(eqx.Module):
     sim_state: Any
     time_idx: jnp.ndarray
@@ -68,12 +67,12 @@ class StoixBatteryEnv:
             step_count=jnp.array(0, dtype=jnp.int32)
         )
         
-        # Get combined observation with forecast
         obs = self._get_obs_with_forecast(sim_state, start_idx)
         
         return obs, env_state
 
     def step(self, key: jax.random.PRNGKey, env_state: EnvState, action: jnp.ndarray) -> Tuple[jnp.ndarray, EnvState, jnp.ndarray, jnp.ndarray, Dict]:
+        """Advances the simulator by one 15-minute timestep using the battery action"""
         del key
 
         t = jnp.minimum(env_state.time_idx, self.data_len - 1)
@@ -82,15 +81,6 @@ class StoixBatteryEnv:
         
         bat_w = jnp.squeeze(jnp.clip(action, -1.0, 1.0)) * self.max_battery_power_w
         
-        capacity_ws = curr_sim_state.battery.config.capacity_kwh * 3600000.0 # kWh to Watt-seconds
-        dt = curr_sim_state.dt_seconds
-        current_soc = curr_sim_state.state.battery.soc
-        
-        max_discharge_w = (current_soc * capacity_ws) / dt
-        max_charge_w = -((1.0 - current_soc) * capacity_ws) / dt
-        
-        bat_w = jnp.clip(bat_w, max_charge_w, max_discharge_w)
-
         sys_actions = SystemActions(
             battery_power_w=bat_w, 
             heat_pump_power_w=jnp.zeros(self.n_rooms, dtype=jnp.float32), 
@@ -120,7 +110,6 @@ class StoixBatteryEnv:
         
         done = next_env_state.step_count >= self.max_steps
         
-        # 7. Extract observations for the next step
         next_obs_t = jnp.minimum(next_t, self.data_len - 1)
         next_obs = self._get_obs_with_forecast(next_sim_state, next_obs_t)
         
