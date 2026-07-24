@@ -22,7 +22,7 @@ def plot_comparison(gamma=0.99):
     series = {
         "RBC": load_rewards("rbc_eval_data.npz"),
         "MPC": load_rewards("mpc_rewards_eval_data_adjusted1.npz"),
-        "SAC": load_rewards("sac_eval_data_adjusted4.npz"),
+        "SAC": load_rewards("sac_eval_data_adjusted5.npz"),
     }
     series = {k: v for k, v in series.items() if v is not None}
     if not series:
@@ -43,7 +43,7 @@ def plot_comparison(gamma=0.99):
     plt.ylabel("G_t")
     plt.grid(True, linestyle="--", alpha=0.5)
     plt.legend()
-    out = DATA_DIR / "comparison_plot_adjusted4.png"
+    out = DATA_DIR / "comparison_plot_adjusted5.png"
     plt.tight_layout()
     plt.savefig(out)
     print(f"Saved {out}")
