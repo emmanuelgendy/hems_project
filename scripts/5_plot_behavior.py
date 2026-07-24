@@ -24,7 +24,7 @@ def plot_behavior():
         rbc_data = None
         print("RBC data not found. Ensure scripts/1_run_rbc.py is run to include it.")
     
-    plot_steps = 384 
+    plot_steps = 576 
     
     prices = sac_data["prices"][:plot_steps]
     sac_soc = sac_data["soc"][:plot_steps]
@@ -62,7 +62,7 @@ def plot_behavior():
     lines_2, labels_2 = ax2.get_legend_handles_labels()
     ax1.legend(lines_1 + lines_2, labels_1 + labels_2, loc='upper left')
 
-    out_path = DATA_DIR / "soc_behavior_plot_adjusted1.png"
+    out_path = DATA_DIR / "soc_behavior_plot_adjusted4.png"
     plt.savefig(out_path)
     print(f"Saved SOC behavior plot to {out_path}!")
 

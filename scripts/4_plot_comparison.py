@@ -9,8 +9,8 @@ from common import DATA_DIR, discounted_returns
 def load_rewards(filename):
     path = DATA_DIR / filename
     if not path.exists():
-        if filename == 'sac_eval_data_adjusted1.npz' and (DATA_DIR / 'rl_rewards.npy').exists():
-            return np.load(DATA_DIR / 'rl_rewards.npy')
+        if filename == 'sac_eval_data_adjusted4.npz' and (DATA_DIR / 'rl_rewards.npz').exists():
+            return np.load(DATA_DIR / 'rl_rewards.npz')['rewards']
         print(f"Missing {path}. Run the corresponding script first.")
         return None
         
@@ -20,9 +20,9 @@ def load_rewards(filename):
 
 def plot_comparison(gamma=0.99):
     series = {
-        "RBC": load_rewards("rbc_rewards.npy"),
-        "MPC": load_rewards("mpc_rewards_adjusted1.npy"),
-        "SAC": load_rewards("sac_eval_data_adjusted1.npz"),
+        "RBC": load_rewards("rbc_eval_data.npz"),
+        "MPC": load_rewards("mpc_rewards_eval_data_adjusted1.npz"),
+        "SAC": load_rewards("sac_eval_data_adjusted4.npz"),
     }
     series = {k: v for k, v in series.items() if v is not None}
     if not series:
@@ -43,7 +43,7 @@ def plot_comparison(gamma=0.99):
     plt.ylabel("G_t")
     plt.grid(True, linestyle="--", alpha=0.5)
     plt.legend()
-    out = DATA_DIR / "comparison_plot_adjusted1.png"
+    out = DATA_DIR / "comparison_plot_adjusted4.png"
     plt.tight_layout()
     plt.savefig(out)
     print(f"Saved {out}")

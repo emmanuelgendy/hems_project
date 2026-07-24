@@ -1,7 +1,7 @@
 import os
 
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
-os.environ.setdefault("JAX_PLATFORMS", "cpu")
+# os.environ.setdefault("JAX_PLATFORMS", "cpu")
 
 import jax
 import jax.numpy as jnp
@@ -12,19 +12,6 @@ import optax
 from common import DEFAULT_STEPS, build_simulator, load_dataset, save_rewards, DATA_DIR
 from envs.stoix_battery_env import StoixBatteryEnv
 
-def preprocess_observation(obs):
-    soc = obs[0:1] 
-    price_forecast = obs[1:] 
-    
-    current_price = price_forecast[0:1]
-    
-    relative_prices = price_forecast - current_price[0]
-    relative_prices = relative_prices / 0.50 
-    
-    scaled_current_price = current_price / 0.50
-    
-    new_obs = jnp.concatenate([soc, scaled_current_price, relative_prices])
-    return new_obs
 
 class Actor(nn.Module):
     action_dim: int
@@ -66,7 +53,7 @@ def soft_update(target, source, tau):
     return jax.tree.map(lambda t, s: (1.0 - tau) * t + tau * s, target, source)
 
 
-def make_update(actor, qnet, actor_opt, q_opt, gamma=0.995, alpha=0.02, tau=0.005):
+def make_update(actor, qnet, actor_opt, q_opt, gamma=0.995, alpha=0.002, tau=0.005):
     @jax.jit
     def update(actor_params, q_params, q_target_params, actor_state, q_state, batch, key):
         obs, actions, rewards, next_obs, dones = batch
@@ -132,7 +119,7 @@ class ReplayBuffer:
         )
 
 
-def train_sac(total_steps=300_000, batch_size=256, start_steps=20_000):
+def train_sac(total_steps=1_000_000, batch_size=512, start_steps=20_000):
     dataset = load_dataset()
     sim = build_simulator(initial_battery_soc=0.0)
     env = StoixBatteryEnv(simulator=sim, dataset=dataset, max_steps=DEFAULT_STEPS)
@@ -140,7 +127,6 @@ def train_sac(total_steps=300_000, batch_size=256, start_steps=20_000):
     rng = jax.random.PRNGKey(42)
     rng, reset_key, actor_key, q_key = jax.random.split(rng, 4)
     obs, env_state = env.reset(reset_key)
-    obs = preprocess_observation(obs)
 
     obs_dim = obs.shape[0]
     action_dim = env.action_dim
@@ -169,9 +155,8 @@ def train_sac(total_steps=300_000, batch_size=256, start_steps=20_000):
             action = action[0]
 
         next_obs, next_env_state, reward, done, _ = env.step(env_key, env_state, action)
-        next_obs = preprocess_observation(next_obs)
 
-        scaled_reward = float(reward) #* 0.1
+        scaled_reward = float(reward) * 100.0
 
         buffer.add(obs, action, scaled_reward, next_obs, done)
         episode_return += float(scaled_reward)
@@ -181,7 +166,6 @@ def train_sac(total_steps=300_000, batch_size=256, start_steps=20_000):
             print(f"step={step} episode_return={episode_return:.6f}")
             rng, reset_key = jax.random.split(rng)
             obs, env_state = env.reset(reset_key)
-            obs = preprocess_observation(obs)
             episode_return = 0.0
 
         if len(buffer) >= batch_size:
@@ -198,7 +182,6 @@ def train_sac(total_steps=300_000, batch_size=256, start_steps=20_000):
 
 def evaluate(actor, actor_params, env):
     obs, env_state = env.reset(jax.random.PRNGKey(999))
-    obs = preprocess_observation(obs)
     rewards = []
     soc_track = []     
     prices_track = []  
@@ -209,7 +192,6 @@ def evaluate(actor, actor_params, env):
         mean, _ = actor.apply(actor_params, jnp.asarray(obs)[None, :])
         action = jnp.tanh(mean[0])
         obs, env_state, reward, done, info = env.step(jax.random.PRNGKey(0), env_state, action)
-        obs = preprocess_observation(obs)
         
         rewards.append(float(reward))
         soc_track.append(float(info["soc"]))              
@@ -218,7 +200,7 @@ def evaluate(actor, actor_params, env):
         if bool(done):
             break
             
-    np.savez(DATA_DIR / "sac_eval_data_adjusted1.npz", 
+    np.savez(DATA_DIR / "sac_eval_data_adjusted4.npz", 
              rewards=rewards, 
              soc=soc_track, 
              prices=prices_track)

@@ -1,6 +1,6 @@
 import os
 
-os.environ.setdefault("JAX_PLATFORMS", "cpu")
+# os.environ.setdefault("JAX_PLATFORMS", "cpu")
 
 import jax
 import jax.numpy as jnp
@@ -38,16 +38,24 @@ class StoixBatteryEnv:
         self.action_dim = 1              # Only 1 continuous action for the battery
 
     def _get_obs_with_forecast(self, sim_state, t: jnp.ndarray) -> jnp.ndarray:
-        """Helper to extract standard observation AND the 96-step price forecast."""
+        """Helper to extract standard observation AND process the 96-step price forecast."""
         exo = jax.tree.map(lambda x: x[t], self.all_exo)
         base_obs = extract_obs(sim_state, exo, self.room_indices)
         
         horizon = 96
         max_start_idx = self.data_len - horizon
         start_idx = jnp.minimum(t, max_start_idx)
+        
+        # Extract the raw future prices
         price_forecast = jax.lax.dynamic_slice_in_dim(self.all_exo.price, start_idx, horizon)
         
-        return jnp.concatenate([base_obs, price_forecast])
+        # --- NEW: Process prices SAFELY here instead of in 3_train_rl.py ---
+        current_price = price_forecast[0]
+        relative_price_forecast = (price_forecast - current_price) / 0.50
+        scaled_current_price = jnp.array([current_price / 0.50])
+        
+        # Safely combine the base environment info with the preprocessed prices
+        return jnp.concatenate([base_obs, scaled_current_price, relative_price_forecast])
 
     def reset(self, key: jax.random.PRNGKey) -> Tuple[jnp.ndarray, EnvState]:
         """Resets the environment. Random start for training, t=0 for evaluation."""
@@ -72,7 +80,6 @@ class StoixBatteryEnv:
         return obs, env_state
 
     def step(self, key: jax.random.PRNGKey, env_state: EnvState, action: jnp.ndarray) -> Tuple[jnp.ndarray, EnvState, jnp.ndarray, jnp.ndarray, Dict]:
-        """Advances the simulator by one 15-minute timestep using the battery action"""
         del key
 
         t = jnp.minimum(env_state.time_idx, self.data_len - 1)
@@ -80,6 +87,15 @@ class StoixBatteryEnv:
         curr_sim_state = env_state.sim_state
         
         bat_w = jnp.squeeze(jnp.clip(action, -1.0, 1.0)) * self.max_battery_power_w
+        
+        capacity_ws = curr_sim_state.battery.config.capacity_kwh * 3600000.0 # kWh to Watt-seconds
+        dt = curr_sim_state.dt_seconds
+        current_soc = curr_sim_state.state.battery.soc
+        
+        max_discharge_w = (current_soc * capacity_ws) / dt
+        max_charge_w = -((1.0 - current_soc) * capacity_ws) / dt
+        
+        bat_w = jnp.clip(bat_w, max_charge_w, max_discharge_w)
         
         sys_actions = SystemActions(
             battery_power_w=bat_w, 
