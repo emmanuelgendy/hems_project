@@ -18,29 +18,42 @@ from energysim.control.mpc_solver import JAX_MPC_Solver
 from energysim.core.shared.data_structs import SystemState, SystemActions, ExogenousData
 
 
-def run_mpc(steps=DEFAULT_STEPS, horizon=MPC_HORIZON, out=None):
+def run_mpc(steps=DEFAULT_STEPS, horizon=MPC_HORIZON, out=None, terminal_soc_weight=None):
     print(f"Starting compiled JAX-MPC evaluation (Horizon={horizon})...")
-    
+
     dataset = load_dataset()
     all_exo = stack_pytree([dataset[i] for i in range(len(dataset))])
-    
+
     sim_template = build_simulator(initial_battery_soc=0.0)
     initial_sim = sim_template.reset()
-    
+
     n_rooms = len(sim_template.thermal.config.room_air_indices)
     hard_phys_min, hard_phys_max = objectives.build_battery_only_bounds(
         N_horizon=horizon,
         n_rooms=n_rooms,
         b_conf=sim_template.battery.config,
     )
-    
+
     mpc = JAX_MPC_Solver(
-        N_horizon=horizon, 
+        N_horizon=horizon,
         simulator_template=sim_template,
         phys_min=hard_phys_min,
         phys_max=hard_phys_max
     )
     #mpc = JAX_MPC_Solver(N_horizon=horizon, simulator_template=sim_template)
+
+    if terminal_soc_weight is not None:
+        # Diagnostic variant: rebuild the QP's static data with the terminal-SOC
+        # penalty zeroed out, so MPC optimizes the exact same raw linear
+        # arbitrage reward SAC is trained/scored on (no realism-motivated
+        # terminal shaping). Doesn't touch EnergySim's solver code.
+        mpc.qp_static = objectives.build_battery_qp_static_data(
+            N_horizon=horizon,
+            b_conf=mpc.b_conf,
+            r_conf=mpc.r_conf,
+            dt_seconds=mpc.dt_seconds,
+            terminal_soc_weight=terminal_soc_weight,
+        )
 
     max_steps = min(steps, len(dataset) - horizon)
     step_indices = jnp.arange(max_steps)
@@ -102,7 +115,8 @@ def run_mpc(steps=DEFAULT_STEPS, horizon=MPC_HORIZON, out=None):
     prices = np.asarray(history_dict["price"])
 
     if out is None:
-        out = "mpc_rewards.npy" if steps == DEFAULT_STEPS and horizon == MPC_HORIZON else "mpc_rewards_smoke.npy"
+        base = "mpc_rewards" if steps == DEFAULT_STEPS and horizon == MPC_HORIZON else "mpc_rewards_smoke"
+        out = f"{base}_pure_econ.npy" if terminal_soc_weight == 0.0 else f"{base}.npy"
     save_rewards(out, rewards)
     
     npz_out = DATA_DIR / out.replace('.npy', '_eval_data_adjusted1.npz')
@@ -117,5 +131,17 @@ if __name__ == "__main__":
     parser.add_argument("--steps", type=int, default=DEFAULT_STEPS)
     parser.add_argument("--horizon", type=int, default=MPC_HORIZON)
     parser.add_argument("--out", default=None)
+    parser.add_argument(
+        "--terminal-soc-weight",
+        type=float,
+        default=None,
+        help="Override the MPC QP's terminal-SOC penalty weight (0.0 = pure economic "
+             "arbitrage, matching the raw linear reward SAC is trained/scored on).",
+    )
     args = parser.parse_args()
-    run_mpc(steps=args.steps, horizon=args.horizon, out=args.out)
+    run_mpc(
+        steps=args.steps,
+        horizon=args.horizon,
+        out=args.out,
+        terminal_soc_weight=args.terminal_soc_weight,
+    )

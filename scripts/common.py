@@ -38,6 +38,7 @@ from energysim.utils import objectives
 DT_SECONDS = 900
 DEFAULT_STEPS = 672
 MPC_HORIZON = 96
+PRICE_WEIGHT = 10.0  # reward scaling factor; divide raw reward sums by this to get real Euros
 
 
 def stack_pytree(list_of_trees):
@@ -52,7 +53,7 @@ def build_simulator(initial_battery_soc: float = 0.0) -> JAXSimulator:
     return JAXSimulator(
         dt_seconds=DT_SECONDS,
         t_config=create_2_room_house(),
-        r_config=RewardConfig(price_weight=10.0, comfort_weight=50.0),
+        r_config=RewardConfig(price_weight=PRICE_WEIGHT, comfort_weight=50.0),
         b_config=BatteryConfig(),
         hp_config=HeatPumpConfig(),
         ac_config=AirConditionerConfig(),

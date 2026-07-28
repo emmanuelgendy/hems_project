@@ -12,15 +12,18 @@ import optax
 from common import DEFAULT_STEPS, build_simulator, load_dataset, save_rewards, DATA_DIR
 from envs.stoix_battery_env import StoixBatteryEnv
 
+HIDDEN_INIT = nn.initializers.orthogonal(jnp.sqrt(2.0))
+OUTPUT_INIT = nn.initializers.orthogonal(0.01)
+
 class Actor(nn.Module):
     action_dim: int
 
     @nn.compact
     def __call__(self, obs):
-        x = nn.relu(nn.Dense(256)(obs))
-        x = nn.relu(nn.Dense(256)(x))
-        mean = nn.Dense(self.action_dim)(x)
-        log_std = nn.Dense(self.action_dim)(x)
+        x = nn.relu(nn.Dense(256, kernel_init=HIDDEN_INIT)(obs))
+        x = nn.relu(nn.Dense(256, kernel_init=HIDDEN_INIT)(x))
+        mean = nn.Dense(self.action_dim, kernel_init=OUTPUT_INIT, bias_init=nn.initializers.zeros)(x)
+        log_std = nn.Dense(self.action_dim, kernel_init=HIDDEN_INIT)(x)
         return mean, jnp.clip(log_std, -5.0, 2.0)
 
 class TwinQ(nn.Module):
@@ -28,9 +31,9 @@ class TwinQ(nn.Module):
     def __call__(self, obs, action):
         x = jnp.concatenate([obs, action], axis=-1)
         def head(y):
-            y = nn.relu(nn.Dense(256)(y))
-            y = nn.relu(nn.Dense(256)(y))
-            return nn.Dense(1)(y).squeeze(-1)
+            y = nn.relu(nn.Dense(256, kernel_init=HIDDEN_INIT)(y))
+            y = nn.relu(nn.Dense(256, kernel_init=HIDDEN_INIT)(y))
+            return nn.Dense(1, kernel_init=HIDDEN_INIT)(y).squeeze(-1)
         return head(x), head(x)
 
 def sample_action(actor, params, obs, key):
@@ -46,11 +49,14 @@ def sample_action(actor, params, obs, key):
 def soft_update(target, source, tau):
     return jax.tree.map(lambda t, s: (1.0 - tau) * t + tau * s, target, source)
 
-def make_update(actor, qnet, actor_opt, q_opt, gamma=0.995, alpha=0.02, tau=0.005):
+def make_update(actor, qnet, actor_opt, q_opt, alpha_opt, target_entropy, gamma=0.995, tau=0.001, min_alpha=0.05):
+    min_log_alpha = jnp.log(min_alpha)
+
     @jax.jit
-    def update(actor_params, q_params, q_target_params, actor_state, q_state, batch, key):
+    def update(actor_params, q_params, q_target_params, log_alpha, actor_state, q_state, alpha_state, batch, key):
         obs, actions, rewards, next_obs, dones = batch
         key, next_key, actor_key = jax.random.split(key, 3)
+        alpha = jnp.exp(log_alpha)
 
         def q_loss_fn(params):
             next_actions, next_logp = sample_action(actor, actor_params, next_obs, next_key)
@@ -66,13 +72,25 @@ def make_update(actor, qnet, actor_opt, q_opt, gamma=0.995, alpha=0.02, tau=0.00
         def actor_loss_fn(params):
             sampled_actions, logp = sample_action(actor, params, obs, actor_key)
             q1, q2 = qnet.apply(q_params, obs, sampled_actions)
-            return jnp.mean(alpha * logp - jnp.minimum(q1, q2))
+            loss = jnp.mean(alpha * logp - jnp.minimum(q1, q2))
+            return loss, logp
 
-        actor_loss, actor_grads = jax.value_and_grad(actor_loss_fn)(actor_params)
+        (actor_loss, actor_logp), actor_grads = jax.value_and_grad(actor_loss_fn, has_aux=True)(actor_params)
         actor_updates, actor_state = actor_opt.update(actor_grads, actor_state, actor_params)
         actor_params = optax.apply_updates(actor_params, actor_updates)
+
+        # Auto-tuned entropy coefficient: adjusts alpha so mean policy entropy tracks target_entropy
+        def alpha_loss_fn(log_alpha_param):
+            return -jnp.mean(log_alpha_param * (jax.lax.stop_gradient(actor_logp) + target_entropy))
+
+        alpha_loss, alpha_grad = jax.value_and_grad(alpha_loss_fn)(log_alpha)
+        alpha_updates, alpha_state = alpha_opt.update(alpha_grad, alpha_state, log_alpha)
+        log_alpha = optax.apply_updates(log_alpha, alpha_updates)
+        log_alpha = jnp.maximum(log_alpha, min_log_alpha)  # floor so entropy can't collapse to 0
+
         q_target_params = soft_update(q_target_params, q_params, tau)
-        return actor_params, q_params, q_target_params, actor_state, q_state, key, q_loss, actor_loss
+        return (actor_params, q_params, q_target_params, log_alpha,
+                actor_state, q_state, alpha_state, key, q_loss, actor_loss, alpha_loss)
 
     return update
 
@@ -135,7 +153,7 @@ def get_chunked_rollout(actor, env, rollout_steps=1000, start_steps=20_000):
 
     return jax.jit(lambda o, s, k, p, g: jax.lax.scan(step_fn, (o, s, k, p, g), None, length=rollout_steps))
 
-def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=20_000):
+def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=20_000, updates_per_env_step=4):
     dataset = load_dataset()
     sim = build_simulator(initial_battery_soc=0.0)
     env = StoixBatteryEnv(simulator=sim, dataset=dataset, max_steps=DEFAULT_STEPS)
@@ -152,12 +170,21 @@ def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=
     q_params = qnet.init(q_key, jnp.zeros((1, obs_dim), dtype=jnp.float32), jnp.zeros((1, action_dim), dtype=jnp.float32))
     q_target_params = jax.tree.map(lambda x: x.copy(), q_params)
 
-    actor_opt = optax.adam(3e-4)
-    q_opt = optax.adam(3e-4)
+    # Auto-tuned entropy coefficient: start at alpha=1.0 (log_alpha=0), let it anneal toward target_entropy=-action_dim
+    log_alpha = jnp.array(0.0, dtype=jnp.float32)
+    target_entropy = -float(action_dim)
+    min_alpha = 0.01  # lowered from Uli's 0.05 default: that floor was actively binding for this
+                      # near-deterministic bang-bang task and measurably hurt raw arbitrage capture
+
+    # Gradient clipping (global-norm 10.0) chained before Adam, matching the reference implementation
+    actor_opt = optax.chain(optax.clip_by_global_norm(10.0), optax.adam(3e-4))
+    q_opt = optax.chain(optax.clip_by_global_norm(10.0), optax.adam(3e-4))
+    alpha_opt = optax.adam(3e-4)
     actor_state = actor_opt.init(actor_params)
     q_state = q_opt.init(q_params)
-    
-    update = make_update(actor, qnet, actor_opt, q_opt)
+    alpha_state = alpha_opt.init(log_alpha)
+
+    update = make_update(actor, qnet, actor_opt, q_opt, alpha_opt, target_entropy, gamma=0.995, tau=0.001, min_alpha=min_alpha)
     buffer = ReplayBuffer(100_000, obs_dim, action_dim)
     compiled_rollout = get_chunked_rollout(actor, env, chunk_size, start_steps)
 
@@ -178,18 +205,21 @@ def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=
                 float(done_b[i])
             )
 
-        # Perform online updates corresponding to this chunk
+        # Perform online updates corresponding to this chunk (update-to-data ratio = updates_per_env_step)
         if len(buffer) >= batch_size:
-            for _ in range(chunk_size):
+            for _ in range(chunk_size * updates_per_env_step):
                 rng, update_key = jax.random.split(rng)
                 batch = buffer.sample(batch_size)
-                actor_params, q_params, q_target_params, actor_state, q_state, rng, q_loss, actor_loss = update(
-                    actor_params, q_params, q_target_params, actor_state, q_state, batch, update_key
+                (actor_params, q_params, q_target_params, log_alpha,
+                 actor_state, q_state, alpha_state, rng, q_loss, actor_loss, alpha_loss) = update(
+                    actor_params, q_params, q_target_params, log_alpha,
+                    actor_state, q_state, alpha_state, batch, update_key
                 )
 
         current_step = (chunk + 1) * chunk_size
         if current_step % 10000 == 0:
-            print(f"Completed step={current_step}/{total_steps} | q_loss={float(q_loss):.6f} actor_loss={float(actor_loss):.6f}")
+            print(f"Completed step={current_step}/{total_steps} | q_loss={float(q_loss):.6f} "
+                  f"actor_loss={float(actor_loss):.6f} alpha={float(jnp.exp(log_alpha)):.4f}")
 
     eval_env = StoixBatteryEnv(simulator=sim, dataset=dataset, max_steps=DEFAULT_STEPS, is_eval=True)
     return actor, actor_params, eval_env
@@ -197,22 +227,22 @@ def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=
 def evaluate(actor, actor_params, env):
     obs, env_state = env.reset(jax.random.PRNGKey(999))
     rewards = []
-    soc_track = []     
-    prices_track = []  
+    soc_track = []
+    prices_track = []
     dataset = load_dataset()
-    
+
     for t in range(env.max_steps):
         mean, _ = actor.apply(actor_params, jnp.asarray(obs)[None, :])
         action = jnp.tanh(mean[0])
         obs, env_state, reward, done, info = env.step(jax.random.PRNGKey(0), env_state, action)
-        
+
         rewards.append(float(reward))
-        soc_track.append(float(info["soc"]))              
-        prices_track.append(float(dataset[t].price))   
-        
+        soc_track.append(float(info["soc"]))
+        prices_track.append(float(dataset[t].price))
+
         if bool(done):
             break
-            
+
     np.savez(DATA_DIR / "sac_eval_data_adjusted5.npz", rewards=rewards, soc=soc_track, prices=prices_track)
     print(f"SAC evaluation return: {np.sum(rewards):.6f}")
 
