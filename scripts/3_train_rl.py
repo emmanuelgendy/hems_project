@@ -162,7 +162,7 @@ def get_chunked_rollout(actor, env, rollout_steps=1000, start_steps=20_000):
     return jax.jit(lambda o, s, k, p, g: jax.lax.scan(step_fn, (o, s, k, p, g), None, length=rollout_steps))
 
 def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=20_000,
-              updates_per_env_step=4, action_smoothness_weight=0.02, use_q_layer_norm=False,
+              updates_per_env_step=4, action_smoothness_weight=0.05, use_q_layer_norm=True,
               min_alpha=0.01):
     dataset = load_dataset()
     sim = build_simulator(initial_battery_soc=0.0)
