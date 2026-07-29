@@ -27,12 +27,20 @@ class Actor(nn.Module):
         return mean, jnp.clip(log_std, -5.0, 2.0)
 
 class TwinQ(nn.Module):
+    use_layer_norm: bool = False
+
     @nn.compact
     def __call__(self, obs, action):
         x = jnp.concatenate([obs, action], axis=-1)
         def head(y):
-            y = nn.relu(nn.Dense(256, kernel_init=HIDDEN_INIT)(y))
-            y = nn.relu(nn.Dense(256, kernel_init=HIDDEN_INIT)(y))
+            y = nn.Dense(256, kernel_init=HIDDEN_INIT, use_bias=not self.use_layer_norm)(y)
+            if self.use_layer_norm:
+                y = nn.LayerNorm()(y)
+            y = nn.relu(y)
+            y = nn.Dense(256, kernel_init=HIDDEN_INIT, use_bias=not self.use_layer_norm)(y)
+            if self.use_layer_norm:
+                y = nn.LayerNorm()(y)
+            y = nn.relu(y)
             return nn.Dense(1, kernel_init=HIDDEN_INIT)(y).squeeze(-1)
         return head(x), head(x)
 
@@ -153,10 +161,13 @@ def get_chunked_rollout(actor, env, rollout_steps=1000, start_steps=20_000):
 
     return jax.jit(lambda o, s, k, p, g: jax.lax.scan(step_fn, (o, s, k, p, g), None, length=rollout_steps))
 
-def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=20_000, updates_per_env_step=4):
+def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=20_000,
+              updates_per_env_step=4, action_smoothness_weight=0.02, use_q_layer_norm=False,
+              min_alpha=0.01):
     dataset = load_dataset()
     sim = build_simulator(initial_battery_soc=0.0)
-    env = StoixBatteryEnv(simulator=sim, dataset=dataset, max_steps=DEFAULT_STEPS)
+    env = StoixBatteryEnv(simulator=sim, dataset=dataset, max_steps=DEFAULT_STEPS,
+                           action_smoothness_weight=action_smoothness_weight)
 
     rng = jax.random.PRNGKey(42)
     rng, reset_key, actor_key, q_key = jax.random.split(rng, 4)
@@ -165,7 +176,7 @@ def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=
     action_dim = env.action_dim
 
     actor = Actor(action_dim)
-    qnet = TwinQ()
+    qnet = TwinQ(use_layer_norm=use_q_layer_norm)
     actor_params = actor.init(actor_key, jnp.zeros((1, obs_dim), dtype=jnp.float32))
     q_params = qnet.init(q_key, jnp.zeros((1, obs_dim), dtype=jnp.float32), jnp.zeros((1, action_dim), dtype=jnp.float32))
     q_target_params = jax.tree.map(lambda x: x.copy(), q_params)
@@ -173,8 +184,8 @@ def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=
     # Auto-tuned entropy coefficient: start at alpha=1.0 (log_alpha=0), let it anneal toward target_entropy=-action_dim
     log_alpha = jnp.array(0.0, dtype=jnp.float32)
     target_entropy = -float(action_dim)
-    min_alpha = 0.01  # lowered from Uli's 0.05 default: that floor was actively binding for this
-                      # near-deterministic bang-bang task and measurably hurt raw arbitrage capture
+    # min_alpha default (0.01) was lowered from Uli's 0.05: that floor was actively binding for this
+    # near-deterministic bang-bang task and measurably hurt raw arbitrage capture
 
     # Gradient clipping (global-norm 10.0) chained before Adam, matching the reference implementation
     actor_opt = optax.chain(optax.clip_by_global_norm(10.0), optax.adam(3e-4))
@@ -224,7 +235,7 @@ def train_sac(total_steps=300_000, batch_size=256, chunk_size=1000, start_steps=
     eval_env = StoixBatteryEnv(simulator=sim, dataset=dataset, max_steps=DEFAULT_STEPS, is_eval=True)
     return actor, actor_params, eval_env
 
-def evaluate(actor, actor_params, env):
+def evaluate(actor, actor_params, env, output_path=None):
     obs, env_state = env.reset(jax.random.PRNGKey(999))
     rewards = []
     soc_track = []
@@ -243,7 +254,8 @@ def evaluate(actor, actor_params, env):
         if bool(done):
             break
 
-    np.savez(DATA_DIR / "sac_eval_data_adjusted5.npz", rewards=rewards, soc=soc_track, prices=prices_track)
+    output_path = output_path or (DATA_DIR / "sac_eval_data_adjusted5.npz")
+    np.savez(output_path, rewards=rewards, soc=soc_track, prices=prices_track)
     print(f"SAC evaluation return: {np.sum(rewards):.6f}")
 
 if __name__ == "__main__":

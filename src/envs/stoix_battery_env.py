@@ -14,15 +14,19 @@ class EnvState(eqx.Module):
     sim_state: Any
     time_idx: jnp.ndarray
     step_count: jnp.ndarray
+    prev_action: jnp.ndarray
 
 class StoixBatteryEnv:
     """A single-agent JAX environment wrapper for battery control compatible with Stoix"""
-    
-    def __init__(self, simulator, dataset, max_steps=672, is_eval=False):
+
+    def __init__(self, simulator, dataset, max_steps=672, is_eval=False, action_smoothness_weight=0.0):
         self.sim = simulator
         self.data_len = len(dataset)
         self.max_steps = min(max_steps, self.data_len)
         self.is_eval = is_eval
+        # Penalizes |action_t - action_{t-1}|^2 to discourage chattering between
+        # full-charge/full-discharge on consecutive steps. 0.0 = no penalty (pure economic reward).
+        self.action_smoothness_weight = action_smoothness_weight
         self.n_rooms = len(simulator.configs[0].room_air_indices)
         self.room_indices = jnp.array(simulator.configs[0].room_air_indices)
         self.max_battery_power_w = simulator.battery.config.max_power_w
@@ -64,7 +68,12 @@ class StoixBatteryEnv:
             jax.random.randint(key, shape=(), minval=0, maxval=max_start_idx)
         )
         
-        env_state = EnvState(sim_state=sim_state, time_idx=start_idx, step_count=jnp.array(0, dtype=jnp.int32))
+        env_state = EnvState(
+            sim_state=sim_state,
+            time_idx=start_idx,
+            step_count=jnp.array(0, dtype=jnp.int32),
+            prev_action=jnp.zeros((self.action_dim,), dtype=jnp.float32),
+        )
         obs = self._get_obs_with_forecast(sim_state, start_idx)
         return obs, env_state
 
@@ -73,8 +82,9 @@ class StoixBatteryEnv:
         t = jnp.minimum(env_state.time_idx, self.data_len - 1)
         exo_current = jax.tree.map(lambda x: x[t], self.all_exo)
         curr_sim_state = env_state.sim_state
-        
-        bat_w = jnp.squeeze(jnp.clip(action, -1.0, 1.0)) * self.max_battery_power_w
+
+        clipped_action = jnp.reshape(jnp.clip(action, -1.0, 1.0), (self.action_dim,))
+        bat_w = jnp.squeeze(clipped_action) * self.max_battery_power_w
         capacity_ws = curr_sim_state.battery.config.capacity_kwh * 3600000.0 
         dt = curr_sim_state.dt_seconds
         current_soc = curr_sim_state.state.battery.soc
@@ -96,13 +106,21 @@ class StoixBatteryEnv:
             actions=sys_actions, outputs=outputs, exogenous=exo_current,
             configs=curr_sim_state.configs, dt_seconds=curr_sim_state.dt_seconds,
         )
-        reward = -cost
+        smoothness_penalty = self.action_smoothness_weight * jnp.sum(
+            jnp.square(clipped_action - env_state.prev_action)
+        )
+        reward = -cost - smoothness_penalty
         next_t = env_state.time_idx + 1
-        next_env_state = EnvState(sim_state=next_sim_state, time_idx=next_t, step_count=env_state.step_count + 1)
-        
+        next_env_state = EnvState(
+            sim_state=next_sim_state,
+            time_idx=next_t,
+            step_count=env_state.step_count + 1,
+            prev_action=clipped_action,
+        )
+
         done = next_env_state.step_count >= self.max_steps
         next_obs_t = jnp.minimum(next_t, self.data_len - 1)
         next_obs = self._get_obs_with_forecast(next_sim_state, next_obs_t)
-        
+
         info = {"cost": cost, "bat_power_w": bat_w, "soc": next_sim_state.battery.soc}
         return next_obs, next_env_state, reward, done, info
