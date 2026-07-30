@@ -213,7 +213,7 @@ def evaluate(actor, actor_params, env):
         if bool(done):
             break
             
-    np.savez(DATA_DIR / "sac_eval_data_adjusted5.npz", rewards=rewards, soc=soc_track, prices=prices_track)
+    np.savez(DATA_DIR / "sac_eval_data.npz", rewards=rewards, soc=soc_track, prices=prices_track)
     print(f"SAC evaluation return: {np.sum(rewards):.6f}")
 
 if __name__ == "__main__":

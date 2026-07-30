@@ -105,7 +105,7 @@ def run_mpc(steps=DEFAULT_STEPS, horizon=MPC_HORIZON, out=None):
         out = "mpc_rewards.npy" if steps == DEFAULT_STEPS and horizon == MPC_HORIZON else "mpc_rewards_smoke.npy"
     save_rewards(out, rewards)
     
-    npz_out = DATA_DIR / out.replace('.npy', '_eval_data_adjusted1.npz')
+    npz_out = DATA_DIR / out.replace('.npy', '_eval_data.npz')
     np.savez(npz_out, rewards=rewards, soc=soc, prices=prices)
     print(f"Saved detailed SOC and Price behavior to {npz_out}")
 

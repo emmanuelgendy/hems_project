@@ -4,13 +4,13 @@ from pathlib import Path
 from common import DATA_DIR
 
 def plot_behavior():
-    sac_path = DATA_DIR / "sac_eval_data_adjusted5.npz"
+    sac_path = DATA_DIR / "sac_eval_data.npz"
     if not sac_path.exists():
-        print("SAC data not found. Run scripts/3_train_rl.py first.")
+        print("SAC data not found. Run scripts/3_train_sac.py first.")
         return
     sac_data = np.load(sac_path)
     
-    mpc_path = DATA_DIR / "mpc_rewards_eval_data_adjusted1.npz"
+    mpc_path = DATA_DIR / "mpc_rewards_eval_data.npz"
     if mpc_path.exists():
         mpc_data = np.load(mpc_path)
     else:
@@ -62,7 +62,7 @@ def plot_behavior():
     lines_2, labels_2 = ax2.get_legend_handles_labels()
     ax1.legend(lines_1 + lines_2, labels_1 + labels_2, loc='upper left')
 
-    out_path = DATA_DIR / "soc_behavior_plot_adjusted5.png"
+    out_path = DATA_DIR / "soc_behavior_plot.png"
     plt.savefig(out_path)
     print(f"Saved SOC behavior plot to {out_path}!")
 
