@@ -13,6 +13,11 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
 CSV_PATH = DATA_DIR / "sample_data_with_weather.csv"
+# Full-range train/held-out-test split built by 0_prepare_dataset.py (see that script
+# for how it addresses the original single fixed 7-day window having no start-position
+# variety and no genuine held-out evaluation set).
+TRAIN_CSV_PATH = DATA_DIR / "sac_train_data.csv"
+HELD_OUT_TEST_CSV_PATH = DATA_DIR / "sac_held_out_test_data.csv"
 ENERGYSIM_SRC = Path("/home/emmanuel-gendy/Documents/EnergySim/src")
 HEMS_SRC = PROJECT_ROOT / "src"
 
@@ -45,8 +50,10 @@ def stack_pytree(list_of_trees):
     return jax.tree.map(lambda *xs: jnp.stack(xs), *list_of_trees)
 
 
-def load_dataset() -> SimulationDataset:
-    return SimulationDataset(str(CSV_PATH), dt_seconds=DT_SECONDS)
+def load_dataset(split: str = "original") -> SimulationDataset:
+    """split: 'original' (the legacy single fixed week), 'train', or 'test' (held-out)."""
+    path = {"original": CSV_PATH, "train": TRAIN_CSV_PATH, "test": HELD_OUT_TEST_CSV_PATH}[split]
+    return SimulationDataset(str(path), dt_seconds=DT_SECONDS)
 
 
 def build_simulator(initial_battery_soc: float = 0.0) -> JAXSimulator:
